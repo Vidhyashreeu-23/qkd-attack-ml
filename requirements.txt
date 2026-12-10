@@ -1,0 +1,9 @@
+qiskit
+qiskit-aer
+numpy
+pandas
+scikit-learn
+torch
+matplotlib
+pytest
+pyyaml

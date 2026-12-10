@@ -1,0 +1,78 @@
+# Configuration for BB84 and E91 Under Attack QKD Mini-Project
+
+project:
+  name: "BB84 and E91 Under Attack"
+  seed: 42
+
+simulation:
+  backend: "aer_simulator"
+  shots_per_pulse: 1
+  num_qubits_per_session: 1024
+  num_sessions_per_condition: 50
+
+dataset:
+  num_streams: 100
+  sessions_per_stream: 50
+  attack_onset_session: 20
+  bb84_csv: "data/bb84_dataset.csv"
+  e91_csv: "data/e91_dataset.csv"
+  applicability_csv: "data/dataset_applicability.csv"
+
+protocols:
+  bb84:
+    bases: ["Z", "X"]
+    num_pulses: 1024
+    qber_sample_fraction: 0.5
+    # Assumed simulation acceptance rule for Stage 1 (not a universal real-world security guarantee).
+    qber_abort_threshold: 0.11
+  e91:
+    alice_angles_deg: [0, 45, 90]
+    bob_angles_deg: [45, 90, 135]
+    num_pairs: 1024
+    qber_sample_fraction: 0.5
+    # Assumed simulation acceptance rule for Stage 2 (not a rigorous finite-statistics security certificate).
+    chsh_threshold: 2.0
+
+channel:
+  depolarizing_prob: 0.02
+  baseline_depolarizing_prob: 0.02
+  strong_depolarizing_prob: 0.10
+
+attacks:
+  conditions:
+    - "normal"
+    - "full_intercept_resend"
+    - "partial_intercept_resend"
+    - "strong_depolarizing"
+    - "basis_biased_intercept_resend"
+  partial_intercept_prob: 0.20
+  basis_biased_z_prob: 0.80
+  basis_biased_x_prob: 0.20
+
+detectors:
+  target_far: 0.01
+  split:
+    train_ratio: 0.60
+    val_ratio: 0.20
+    test_ratio: 0.20
+  fixed_threshold:
+    qber_limit: 0.11
+    chsh_limit: 2.0
+  cusum:
+    sigma_multiplier: 1.0
+  random_forest:
+    window_size: 5
+    n_estimators: 120
+  lstm:
+    hidden_size: 24
+    num_layers: 1
+    epochs: 40
+    learning_rate: 0.003
+    batch_size: 32
+  ml:
+    random_state: 42
+
+paths:
+  data_dir: "data"
+  figures_dir: "results/figures"
+  tables_dir: "results/tables"
