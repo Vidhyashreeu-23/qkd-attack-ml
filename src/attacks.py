@@ -380,19 +380,6 @@ def run_bb84_with_condition(
         num_pulses, spec.intercept_prob, spec.eve_z_basis_prob, rng
     )
 
-    circuits = [
-        build_bb84_attack_circuit(
-            alice_bit=int(a_bit),
-            alice_basis=str(a_basis),
-            bob_basis=str(b_basis),
-            intercept=bool(is_int),
-            eve_basis=str(e_basis) if is_int else None,
-        )
-        for a_bit, a_basis, b_basis, is_int, e_basis in zip(
-            alice_bits, alice_bases, bob_bases, intercept_mask, eve_bases
-        )
-    ]
-
     noise_model = build_depolarizing_noise_model(spec.depolarizing_prob)
     if simulator is None:
         sim_kwargs: dict[str, Any] = {}
@@ -402,20 +389,40 @@ def run_bb84_with_condition(
             sim_kwargs["seed_simulator"] = seed
         simulator = AerSimulator(**sim_kwargs)
 
-    run_options: dict[str, Any] = {"shots": 1}
-    if seed is not None:
-        run_options["seed_simulator"] = seed
-    result = simulator.run(circuits, **run_options).result()
+    # Group by <= 24 unique (alice_bit, alice_basis, bob_basis, eve_mode) templates
+    unique_keys: list[tuple[int, str, str, str]] = []
+    key_to_positions: dict[tuple[int, str, str, str], list[int]] = {}
+    for idx, (a_bit, a_basis, b_basis, is_int, e_basis) in enumerate(
+        zip(alice_bits, alice_bases, bob_bases, intercept_mask, eve_bases)
+    ):
+        e_mode = str(e_basis) if is_int else "none"
+        key = (int(a_bit), str(a_basis), str(b_basis), e_mode)
+        if key not in key_to_positions:
+            unique_keys.append(key)
+            key_to_positions[key] = []
+        key_to_positions[key].append(idx)
 
     bob_bits = np.empty(num_pulses, dtype=np.int8)
     eve_bits = np.full(num_pulses, -1, dtype=np.int8)
-    for idx in range(num_pulses):
-        counts = result.get_counts(idx)
-        # Register registration order (cb, ce) -> bitstring format "<ce> <cb>".
-        parts = next(iter(counts.keys())).split()
-        bob_bits[idx] = int(parts[1])
-        if intercept_mask[idx]:
-            eve_bits[idx] = int(parts[0])
+    for idx_t, key in enumerate(unique_keys):
+        a_bit, a_basis, b_basis, e_mode = key
+        qc_t = build_bb84_attack_circuit(
+            alice_bit=a_bit,
+            alice_basis=a_basis,
+            bob_basis=b_basis,
+            intercept=(e_mode != "none"),
+            eve_basis=e_mode if e_mode != "none" else None,
+        )
+        positions = key_to_positions[key]
+        run_options: dict[str, Any] = {"shots": len(positions), "memory": True}
+        if seed is not None:
+            run_options["seed_simulator"] = seed + idx_t
+        memory = simulator.run(qc_t, **run_options).result().get_memory()
+        # Format "<eve> <bob>" (3 ASCII bytes)
+        raw_bytes = np.asarray(memory, dtype="S3").view(np.uint8).reshape(-1, 3)
+        bob_bits[positions] = (raw_bytes[:, 2] - 48).astype(np.int8)
+        if e_mode != "none":
+            eve_bits[positions] = (raw_bytes[:, 0] - 48).astype(np.int8)
 
     sifted_indices, alice_sifted, bob_sifted = sift_keys(
         alice_bits, alice_bases, bob_bits, bob_bases
@@ -541,18 +548,6 @@ def run_e91_with_condition(
         num_pairs, spec.intercept_prob, spec.eve_z_basis_prob, rng
     )
 
-    circuits = [
-        build_e91_attack_circuit(
-            alice_angle=alice_angles_rad[int(a_idx)],
-            bob_angle=bob_angles_rad[int(b_idx)],
-            intercept=bool(is_int),
-            eve_basis=str(e_basis) if is_int else None,
-        )
-        for a_idx, b_idx, is_int, e_basis in zip(
-            alice_settings, bob_settings, intercept_mask, eve_bases
-        )
-    ]
-
     noise_model = build_depolarizing_noise_model(spec.depolarizing_prob)
     if simulator is None:
         sim_kwargs: dict[str, Any] = {}
@@ -562,22 +557,42 @@ def run_e91_with_condition(
             sim_kwargs["seed_simulator"] = seed
         simulator = AerSimulator(**sim_kwargs)
 
-    run_options: dict[str, Any] = {"shots": 1}
-    if seed is not None:
-        run_options["seed_simulator"] = seed
-    result = simulator.run(circuits, **run_options).result()
+    # Group by <= 27 unique (alice_setting, bob_setting, eve_mode) templates
+    unique_keys: list[tuple[int, int, str]] = []
+    key_to_positions: dict[tuple[int, int, str], list[int]] = {}
+    for idx, (a_idx, b_idx, is_int, e_basis) in enumerate(
+        zip(alice_settings, bob_settings, intercept_mask, eve_bases)
+    ):
+        e_mode = str(e_basis) if is_int else "none"
+        key = (int(a_idx), int(b_idx), e_mode)
+        if key not in key_to_positions:
+            unique_keys.append(key)
+            key_to_positions[key] = []
+        key_to_positions[key].append(idx)
 
     alice_bits = np.empty(num_pairs, dtype=np.int8)
     bob_bits = np.empty(num_pairs, dtype=np.int8)
     eve_bits = np.full(num_pairs, -1, dtype=np.int8)
-    for idx in range(num_pairs):
-        counts = result.get_counts(idx)
-        # Register registration order (ca, cb, ce) -> bitstring format "<ce> <cb> <ca>".
-        parts = next(iter(counts.keys())).split()
-        alice_bits[idx] = int(parts[2])
-        bob_bits[idx] = int(parts[1])
-        if intercept_mask[idx]:
-            eve_bits[idx] = int(parts[0])
+    for idx_t, key in enumerate(unique_keys):
+        a_idx, b_idx, e_mode = key
+        qc_t = build_e91_attack_circuit(
+            alice_angle=alice_angles_rad[a_idx],
+            bob_angle=bob_angles_rad[b_idx],
+            intercept=(e_mode != "none"),
+            eve_basis=e_mode if e_mode != "none" else None,
+        )
+        positions = key_to_positions[key]
+        run_options: dict[str, Any] = {"shots": len(positions), "memory": True}
+        if seed is not None:
+            run_options["seed_simulator"] = seed + idx_t
+        memory = simulator.run(qc_t, **run_options).result().get_memory()
+        # Format "<eve> <bob> <alice>" (5 ASCII bytes)
+        raw_bytes = np.asarray(memory, dtype="S5").view(np.uint8).reshape(-1, 5)
+        eve_outcomes = (raw_bytes[:, 0] - 48).astype(np.int8)
+        bob_bits[positions] = (raw_bytes[:, 2] - 48).astype(np.int8)
+        alice_bits[positions] = (raw_bytes[:, 4] - 48).astype(np.int8)
+        if e_mode != "none":
+            eve_bits[positions] = eve_outcomes
 
     correlators, pair_counts = compute_correlators(
         alice_settings, bob_settings, alice_bits, bob_bits

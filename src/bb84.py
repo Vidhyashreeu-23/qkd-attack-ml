@@ -306,18 +306,36 @@ def run_bb84_session(
     alice_bases = generate_random_bases(num_pulses, rng)
     bob_bases = generate_random_bases(num_pulses, rng)
 
-    circuits = [
-        build_bb84_circuit(int(bit), str(a_basis), str(b_basis), include_channel_id=True)
-        for bit, a_basis, b_basis in zip(alice_bits, alice_bases, bob_bases)
-    ]
-
     effective_noise = noise_model if noise_model is not None else build_bb84_noise_model(depolarizing_prob)
-    bob_bits = run_bb84_circuits(
-        circuits,
-        noise_model=effective_noise,
-        seed_simulator=seed,
-        simulator=simulator,
-    )
+    if simulator is None:
+        sim_kwargs: dict[str, Any] = {}
+        if effective_noise is not None:
+            sim_kwargs["noise_model"] = effective_noise
+        if seed is not None:
+            sim_kwargs["seed_simulator"] = seed
+        simulator = AerSimulator(**sim_kwargs)
+
+    # Reuse the <= 8 unique BB84 circuit templates (already native to AerSimulator)
+    unique_keys: list[tuple[int, str, str]] = []
+    key_to_positions: dict[tuple[int, str, str], list[int]] = {}
+    for idx, (bit, a_basis, b_basis) in enumerate(zip(alice_bits, alice_bases, bob_bases)):
+        key = (int(bit), str(a_basis), str(b_basis))
+        if key not in key_to_positions:
+            unique_keys.append(key)
+            key_to_positions[key] = []
+        key_to_positions[key].append(idx)
+
+    bob_bits = np.empty(num_pulses, dtype=np.int8)
+    for idx_t, key in enumerate(unique_keys):
+        bit, a_basis, b_basis = key
+        qc_t = build_bb84_circuit(bit, a_basis, b_basis, include_channel_id=True)
+        positions = key_to_positions[key]
+        run_options: dict[str, Any] = {"shots": len(positions), "memory": True}
+        if seed is not None:
+            run_options["seed_simulator"] = seed + idx_t
+        memory = simulator.run(qc_t, **run_options).result().get_memory()
+        outcomes = np.fromiter((int(entry) for entry in memory), dtype=np.int8, count=len(positions))
+        bob_bits[positions] = outcomes
 
     sifted_indices, alice_sifted, bob_sifted = sift_keys(
         alice_bits, alice_bases, bob_bits, bob_bases

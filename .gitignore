@@ -3,4 +3,6 @@ __pycache__/
 .pytest_cache/
 *.pyc
 data/*.csv
+data/*.meta.json
 results/figures/*.png
+results/cache/

@@ -10,6 +10,7 @@ import yaml
 from main import run_pipeline
 from src.attacks import CONDITION_NORMAL, CONDITION_PARTIAL_INTERCEPT_RESEND
 from src.evaluation import (
+    build_far_calibration_note,
     evaluate_attack_streams,
     evaluate_normal_streams,
     evaluate_protocol_detectors,
@@ -159,10 +160,11 @@ def test_evaluate_protocol_detectors_end_to_end_on_synthetic(tmp_path: Path) -> 
         assert p.exists() and p.stat().st_size > 0
 
 
-def test_one_command_pipeline_with_compact_config(tmp_path: Path) -> None:
-    """Verify main.run_pipeline executes end-to-end from a YAML config file."""
+def test_one_command_pipeline_and_staged_execution(tmp_path: Path) -> None:
+    """Verify main.run_pipeline supports 'all' and independent staged execution with caching."""
     cfg = load_config("config.yaml")
-    cfg["dataset"]["num_streams"] = 5
+    cfg["dataset"]["mode"] = "development"
+    cfg["dataset"]["modes"]["development"] = 5
     cfg["dataset"]["sessions_per_stream"] = 30
     cfg["dataset"]["attack_onset_session"] = 12
     cfg["protocols"]["bb84"]["num_pulses"] = 64
@@ -177,13 +179,29 @@ def test_one_command_pipeline_with_compact_config(tmp_path: Path) -> None:
     cfg["dataset"]["applicability_csv"] = str(tmp_path / "data" / "dataset_applicability.csv")
     cfg["paths"]["tables_dir"] = str(tmp_path / "results" / "tables")
     cfg["paths"]["figures_dir"] = str(tmp_path / "results" / "figures")
+    cfg["execution"]["cache_dir"] = str(tmp_path / "results" / "cache")
 
     cfg_file = tmp_path / "test_config.yaml"
     with cfg_file.open("w", encoding="utf-8") as f:
         yaml.safe_dump(cfg, f)
 
-    bb84_res, e91_res = run_pipeline(cfg_file)
+    # Run stage='data' then 'train' then 'evaluate' then 'figures'
+    run_pipeline(cfg_file, stage="data", parallel=False)
+    bb84_mtime = (tmp_path / "data" / "bb84_dataset.csv").stat().st_mtime_ns
+
+    run_pipeline(cfg_file, stage="train", parallel=False)
+    bb84_res, e91_res = run_pipeline(cfg_file, stage="evaluate", parallel=False)  # type: ignore[misc]
     assert len(bb84_res.overall_df) == 4
     assert len(e91_res.overall_df) == 4
     assert len(list((tmp_path / "results" / "tables").glob("*.csv"))) == 4
+
+    # Regenerate figures only -> datasets must not be regenerated
+    run_pipeline(cfg_file, stage="figures", parallel=False)
+    assert (tmp_path / "data" / "bb84_dataset.csv").stat().st_mtime_ns == bb84_mtime
     assert len(list((tmp_path / "results" / "figures").glob("*.png"))) == 7
+
+    # Calibration note warns transparently for reduced validation sample (<1000 sessions)
+    note_small = build_far_calibration_note(num_val_streams=8, num_val_sessions=400)
+    assert "Reduced calibration sample" in note_small
+    note_full = build_far_calibration_note(num_val_streams=20, num_val_sessions=1000)
+    assert "1000 sessions" in note_full
