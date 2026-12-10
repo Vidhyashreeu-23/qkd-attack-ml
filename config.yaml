@@ -11,12 +11,23 @@ simulation:
   num_sessions_per_condition: 50
 
 dataset:
+  mode: "full"
+  modes:
+    development: 10
+    reduced: 40
+    full: 100
   num_streams: 100
   sessions_per_stream: 50
   attack_onset_session: 20
   bb84_csv: "data/bb84_dataset.csv"
   e91_csv: "data/e91_dataset.csv"
   applicability_csv: "data/dataset_applicability.csv"
+
+execution:
+  parallel: true
+  max_workers: 6
+  aer_threads_per_worker: 2
+  cache_dir: "results/cache"
 
 protocols:
   bb84:
@@ -67,6 +78,8 @@ detectors:
     hidden_size: 24
     num_layers: 1
     epochs: 40
+    patience: 8
+    min_delta: 0.0001
     learning_rate: 0.003
     batch_size: 32
   ml:

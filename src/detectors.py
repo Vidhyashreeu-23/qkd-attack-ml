@@ -4,22 +4,25 @@ Implements exactly four detectors using a common primary observable (QBER)
 and strictly stream-level train/validation/test splits:
 1. FixedThresholdDetector: Calibrated on normal validation streams (1% FAR target).
 2. CUSUMDetector: One-sided upper CUSUM on QBER calibrated on normal validation data.
-3. RandomForestDetector: Scikit-learn classifier over causal QBER and sifted-key
-   time-series features, tuned using train/validation streams only.
+3. RandomForestDetector: Scikit-learn classifier over vectorized causal QBER and
+   sifted-key time-series features, tuned using train/validation streams only.
 4. LSTMDetector: Small unidirectional PyTorch LSTM over observable QBER and
-   sifted-key sequences, tuned using validation streams only.
+   sifted-key sequences with validation early stopping and batched inference.
 
 Fairness & leakage rules:
 - Primary comparison uses identical observable features across BB84 and E91
   without giving ML an exclusive CHSH-feature advantage.
 - Attack labels, condition names, stream IDs, attack onset/timing, and diag_*
   fields are never used as detector features.
-- Test streams are never used for calibration, feature scaling, or hyperparameter tuning.
+- Test streams are never used for calibration, feature scaling, early stopping, or tuning.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import pickle
+import time
 from typing import Any, Sequence
 
 import numpy as np
@@ -32,6 +35,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from src.attacks import CONDITION_NORMAL
 from src.dataset import DIAGNOSTIC_COLUMNS, LABEL_AND_ID_COLUMNS
+from src.utils import compute_config_hash, read_json_if_exists, write_json
 
 
 PRIMARY_QBER_FEATURE = "qber"
@@ -88,7 +92,15 @@ def validate_detector_feature_columns(
         raise ValueError(f"Forbidden label/ID/diagnostic columns in features: {sorted(overlap)}")
 
     if not allow_chsh:
-        chsh_cols = {"chsh_s", "chsh_signed", "e_a1_b1", "e_a1_b3", "e_a3_b1", "e_a3_b3", "num_chsh_pairs"}
+        chsh_cols = {
+            "chsh_s",
+            "chsh_signed",
+            "e_a1_b1",
+            "e_a1_b3",
+            "e_a3_b1",
+            "e_a3_b3",
+            "num_chsh_pairs",
+        }
         chsh_overlap = chsh_cols.intersection(cols)
         if chsh_overlap:
             raise ValueError(
@@ -139,9 +151,21 @@ def split_streams(
     if (train_set & val_set) or (train_set & test_set) or (val_set & test_set):
         raise RuntimeError("Stream leakage detected across split partitions.")
 
-    train_df = df[df["stream_id"].isin(train_set)].sort_values(["stream_id", "session_idx"]).reset_index(drop=True)
-    val_df = df[df["stream_id"].isin(val_set)].sort_values(["stream_id", "session_idx"]).reset_index(drop=True)
-    test_df = df[df["stream_id"].isin(test_set)].sort_values(["stream_id", "session_idx"]).reset_index(drop=True)
+    train_df = (
+        df[df["stream_id"].isin(train_set)]
+        .sort_values(["stream_id", "session_idx"])
+        .reset_index(drop=True)
+    )
+    val_df = (
+        df[df["stream_id"].isin(val_set)]
+        .sort_values(["stream_id", "session_idx"])
+        .reset_index(drop=True)
+    )
+    test_df = (
+        df[df["stream_id"].isin(test_set)]
+        .sort_values(["stream_id", "session_idx"])
+        .reset_index(drop=True)
+    )
 
     return StreamSplit(
         train_df=train_df,
@@ -163,7 +187,7 @@ def _calibrate_quantile_threshold(normal_scores: np.ndarray, target_far: float) 
 
 
 def _get_normal_validation_df(val_df: pd.DataFrame) -> pd.DataFrame:
-    """Select normal validation streams (or attack_active == 0 if no normal stream exists)."""
+    """Select normal validation streams."""
     normal_streams = val_df[val_df["stream_condition"] == CONDITION_NORMAL]
     if len(normal_streams) == 0:
         raise ValueError("Validation DataFrame must contain normal validation streams.")
@@ -180,24 +204,34 @@ class FixedThresholdDetector:
         self.target_far = target_far
         self.feature_col = feature_col
         self.threshold: float | None = None
+        self.last_train_time_s: float = 0.0
+        self.last_predict_time_s: float = 0.0
 
     def fit(self, val_df: pd.DataFrame) -> FixedThresholdDetector:
         """Calibrate QBER alarm threshold on normal validation streams."""
+        t0 = time.perf_counter()
         normal_val = _get_normal_validation_df(val_df)
         normal_scores = normal_val[self.feature_col].to_numpy(dtype=float)
         self.threshold = _calibrate_quantile_threshold(normal_scores, self.target_far)
+        self.last_train_time_s = time.perf_counter() - t0
         return self
 
     def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
         """Return raw QBER scores aligned with ``df`` rows."""
-        return df[self.feature_col].to_numpy(dtype=float)
+        t0 = time.perf_counter()
+        scores = df[self.feature_col].to_numpy(dtype=float)
+        self.last_predict_time_s = time.perf_counter() - t0
+        return scores
+
+    def alarms_from_scores(self, scores: np.ndarray) -> np.ndarray:
+        """Convert pre-computed scores to binary alarms."""
+        if self.threshold is None:
+            raise RuntimeError("FixedThresholdDetector must be fitted before thresholding.")
+        return (scores > self.threshold).astype(np.int8)
 
     def predict(self, df: pd.DataFrame) -> np.ndarray:
         """Return binary alarms (1 if QBER > calibrated threshold, else 0)."""
-        if self.threshold is None:
-            raise RuntimeError("FixedThresholdDetector must be fitted before calling predict.")
-        scores = self.predict_scores(df)
-        return (scores > self.threshold).astype(np.int8)
+        return self.alarms_from_scores(self.predict_scores(df))
 
 
 class CUSUMDetector:
@@ -225,9 +259,12 @@ class CUSUMDetector:
         self.baseline_std: float | None = None
         self.reference_k: float | None = None
         self.threshold_h: float | None = None
+        self.last_train_time_s: float = 0.0
+        self.last_predict_time_s: float = 0.0
 
     def fit(self, val_df: pd.DataFrame) -> CUSUMDetector:
         """Configure reference k and threshold h using normal validation streams."""
+        t0 = time.perf_counter()
         normal_val = _get_normal_validation_df(val_df)
         qber_vals = normal_val[self.feature_col].to_numpy(dtype=float)
         self.baseline_mean = float(np.mean(qber_vals))
@@ -236,15 +273,37 @@ class CUSUMDetector:
 
         normal_cusum_scores = self.predict_scores(normal_val)
         self.threshold_h = _calibrate_quantile_threshold(normal_cusum_scores, self.target_far)
+        self.last_train_time_s = time.perf_counter() - t0
         return self
 
     def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
         """Compute causal one-sided CUSUM statistic S_t independently per stream."""
         if self.reference_k is None:
             raise RuntimeError("CUSUMDetector must be fitted before computing scores.")
-
-        scores = np.empty(len(df), dtype=float)
+        t0 = time.perf_counter()
         k = self.reference_k
+
+        # Fast vectorized path when streams all share the same length
+        counts = df.groupby("stream_id", sort=False)["session_idx"].count()
+        unique_lengths = counts.unique()
+        if len(unique_lengths) == 1 and df.index.is_unique:
+            seq_len = int(unique_lengths[0])
+            n_streams = len(counts)
+            ordered = df.sort_values(["stream_id", "session_idx"])
+            q_mat = ordered[self.feature_col].to_numpy(dtype=float).reshape(n_streams, seq_len)
+            s_mat = np.empty_like(q_mat)
+            s_curr = np.zeros(n_streams, dtype=float)
+            for t in range(seq_len):
+                s_curr = np.maximum(0.0, s_curr + (q_mat[:, t] - k))
+                s_mat[:, t] = s_curr
+            pos = df.index.get_indexer(ordered.index)
+            scores = np.empty(len(df), dtype=float)
+            scores[pos] = s_mat.ravel()
+            self.last_predict_time_s = time.perf_counter() - t0
+            return scores
+
+        # General fallback for variable-length streams
+        scores = np.empty(len(df), dtype=float)
         for _, group in df.groupby("stream_id", sort=False):
             ordered = group.sort_values("session_idx")
             s_val = 0.0
@@ -253,17 +312,46 @@ class CUSUMDetector:
             for idx, q in enumerate(qber_arr):
                 s_val = max(0.0, s_val + (q - k))
                 stream_scores[idx] = s_val
-            # Map back using positional indices inside df
             pos_indices = df.index.get_indexer(ordered.index)
             scores[pos_indices] = stream_scores
+        self.last_predict_time_s = time.perf_counter() - t0
         return scores
+
+    def alarms_from_scores(self, scores: np.ndarray) -> np.ndarray:
+        """Convert pre-computed CUSUM scores to binary alarms."""
+        if self.threshold_h is None:
+            raise RuntimeError("CUSUMDetector must be fitted before thresholding.")
+        return (scores > self.threshold_h).astype(np.int8)
 
     def predict(self, df: pd.DataFrame) -> np.ndarray:
         """Return binary alarms (1 if CUSUM statistic S_t > threshold_h, else 0)."""
-        if self.threshold_h is None:
-            raise RuntimeError("CUSUMDetector must be fitted before calling predict.")
-        scores = self.predict_scores(df)
-        return (scores > self.threshold_h).astype(np.int8)
+        return self.alarms_from_scores(self.predict_scores(df))
+
+
+def _causal_rolling_stats_2d(arr: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute causal rolling mean, population std (ddof=0), and max along axis=1."""
+    n_streams, seq_len = arr.shape
+    roll_mean = np.empty((n_streams, seq_len), dtype=np.float64)
+    roll_std = np.empty((n_streams, seq_len), dtype=np.float64)
+    roll_max = np.empty((n_streams, seq_len), dtype=np.float64)
+
+    for t in range(seq_len):
+        start = max(0, t - window + 1)
+        slice_w = arr[:, start : t + 1]
+        roll_mean[:, t] = np.mean(slice_w, axis=1)
+        roll_std[:, t] = np.std(slice_w, axis=1, ddof=0)
+        roll_max[:, t] = np.max(slice_w, axis=1)
+    return roll_mean, roll_std, roll_max
+
+
+def _causal_rolling_min_2d(arr: np.ndarray, window: int) -> np.ndarray:
+    """Compute causal rolling min along axis=1."""
+    n_streams, seq_len = arr.shape
+    roll_min = np.empty((n_streams, seq_len), dtype=np.float64)
+    for t in range(seq_len):
+        start = max(0, t - window + 1)
+        roll_min[:, t] = np.min(arr[:, start : t + 1], axis=1)
+    return roll_min
 
 
 def build_causal_rf_features(
@@ -274,15 +362,53 @@ def build_causal_rf_features(
 ) -> pd.DataFrame:
     """Build strictly causal per-stream time-series features for Random Forest.
 
-    For each session t inside a stream, features depend only on sessions <= t:
-    - Raw observable features at session t
-    - Causal rolling mean, std, and max of QBER over the past ``window`` sessions
-    - First-order QBER difference (qber_t - qber_{t-1}) and causal EMA of QBER
-    - Causal rolling mean of sifted_key_rate (and chsh_s if allow_chsh=True)
+    Uses a fast vectorized 2D NumPy implementation when all streams share uniform length,
+    falling back to per-stream pandas computation for irregular stream lengths.
     """
     cols = validate_detector_feature_columns(base_features, allow_chsh=allow_chsh)
     if window < 2:
         raise ValueError("window must be at least 2.")
+
+    counts = df.groupby("stream_id", sort=False)["session_idx"].count()
+    unique_lengths = counts.unique()
+    if len(unique_lengths) == 1 and df.index.is_unique:
+        seq_len = int(unique_lengths[0])
+        n_streams = len(counts)
+        ordered = df.sort_values(["stream_id", "session_idx"])
+        feat = ordered[list(cols)].copy()
+
+        q_mat = ordered["qber"].to_numpy(dtype=np.float64).reshape(n_streams, seq_len)
+        r_mean, r_std, r_max = _causal_rolling_stats_2d(q_mat, window)
+
+        q_diff = np.zeros_like(q_mat)
+        if seq_len > 1:
+            q_diff[:, 1:] = q_mat[:, 1:] - q_mat[:, :-1]
+
+        alpha = 2.0 / (window + 1.0)
+        ema_mat = np.empty_like(q_mat)
+        ema_mat[:, 0] = q_mat[:, 0]
+        for t in range(1, seq_len):
+            ema_mat[:, t] = alpha * q_mat[:, t] + (1.0 - alpha) * ema_mat[:, t - 1]
+
+        feat["qber_roll_mean"] = r_mean.ravel()
+        feat["qber_roll_std"] = r_std.ravel()
+        feat["qber_roll_max"] = r_max.ravel()
+        feat["qber_diff_1"] = q_diff.ravel()
+        feat["qber_ema"] = ema_mat.ravel()
+
+        if "sifted_key_rate" in cols:
+            skr_mat = ordered["sifted_key_rate"].to_numpy(dtype=np.float64).reshape(n_streams, seq_len)
+            skr_mean, _, _ = _causal_rolling_stats_2d(skr_mat, window)
+            feat["sifted_key_rate_roll_mean"] = skr_mean.ravel()
+
+        if allow_chsh and "chsh_s" in cols:
+            c_mat = ordered["chsh_s"].to_numpy(dtype=np.float64).reshape(n_streams, seq_len)
+            c_mean, _, _ = _causal_rolling_stats_2d(c_mat, window)
+            c_min = _causal_rolling_min_2d(c_mat, window)
+            feat["chsh_s_roll_mean"] = c_mean.ravel()
+            feat["chsh_s_roll_min"] = c_min.ravel()
+
+        return feat.loc[df.index]
 
     feature_frames: list[pd.DataFrame] = []
     for _, group in df.groupby("stream_id", sort=False):
@@ -335,9 +461,12 @@ class RandomForestDetector:
         self.model: RandomForestClassifier | None = None
         self.best_params: dict[str, Any] = {}
         self.prob_threshold: float | None = None
+        self.last_train_time_s: float = 0.0
+        self.last_predict_time_s: float = 0.0
 
     def fit(self, train_df: pd.DataFrame, val_df: pd.DataFrame) -> RandomForestDetector:
         """Train Random Forest on train streams and tune/calibrate on validation streams."""
+        t0 = time.perf_counter()
         x_train = build_causal_rf_features(
             train_df, self.feature_columns, window=self.window, allow_chsh=self.allow_chsh
         )
@@ -348,15 +477,14 @@ class RandomForestDetector:
         )
         y_val = val_df["attack_active"].to_numpy(dtype=np.int8)
 
-        # Tune depth and leaf size strictly on validation ROC-AUC
         candidate_configs = [
             {"max_depth": 6, "min_samples_leaf": 5},
             {"max_depth": 10, "min_samples_leaf": 3},
-            {"max_depth": None, "min_samples_leaf": 5},
         ]
         best_auc = -1.0
         best_model: RandomForestClassifier | None = None
         best_cfg: dict[str, Any] = {}
+        best_val_probs: np.ndarray | None = None
 
         for cfg in candidate_configs:
             clf = RandomForestClassifier(
@@ -374,30 +502,41 @@ class RandomForestDetector:
                 best_auc = auc
                 best_model = clf
                 best_cfg = cfg
+                best_val_probs = val_probs
 
         self.model = best_model
         self.best_params = {**best_cfg, "val_auc": best_auc}
 
-        normal_val = _get_normal_validation_df(val_df)
-        normal_probs = self.predict_scores(normal_val)
-        self.prob_threshold = _calibrate_quantile_threshold(normal_probs, self.target_far)
+        # Reuse pre-computed validation probabilities on normal validation streams
+        assert best_val_probs is not None
+        normal_mask = (val_df["stream_condition"] == CONDITION_NORMAL).to_numpy()
+        if not np.any(normal_mask):
+            raise ValueError("Validation DataFrame must contain normal validation streams.")
+        self.prob_threshold = _calibrate_quantile_threshold(best_val_probs[normal_mask], self.target_far)
+        self.last_train_time_s = time.perf_counter() - t0
         return self
 
     def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
         """Return predicted attack probability aligned with ``df`` rows."""
         if self.model is None:
             raise RuntimeError("RandomForestDetector must be fitted before prediction.")
+        t0 = time.perf_counter()
         x_feat = build_causal_rf_features(
             df, self.feature_columns, window=self.window, allow_chsh=self.allow_chsh
         )
-        return self.model.predict_proba(x_feat)[:, 1]
+        probs = self.model.predict_proba(x_feat)[:, 1]
+        self.last_predict_time_s = time.perf_counter() - t0
+        return probs
+
+    def alarms_from_scores(self, scores: np.ndarray) -> np.ndarray:
+        """Convert predicted probabilities to binary alarms."""
+        if self.prob_threshold is None:
+            raise RuntimeError("RandomForestDetector must be fitted before thresholding.")
+        return (scores > self.prob_threshold).astype(np.int8)
 
     def predict(self, df: pd.DataFrame) -> np.ndarray:
         """Return binary alarms (1 if P(attack) > calibrated threshold, else 0)."""
-        if self.prob_threshold is None:
-            raise RuntimeError("RandomForestDetector must be fitted before calling predict.")
-        probs = self.predict_scores(df)
-        return (probs > self.prob_threshold).astype(np.int8)
+        return self.alarms_from_scores(self.predict_scores(df))
 
 
 class _SmallCausalLSTMNet(nn.Module):
@@ -429,6 +568,8 @@ class LSTMDetector:
         hidden_size: int = 24,
         num_layers: int = 1,
         epochs: int = 40,
+        patience: int = 8,
+        min_delta: float = 1e-4,
         learning_rate: float = 3e-3,
         batch_size: int = 32,
         target_far: float = 0.01,
@@ -441,6 +582,8 @@ class LSTMDetector:
         self.hidden_size = hidden_size
         self.num_layers = num_layers
         self.epochs = epochs
+        self.patience = patience
+        self.min_delta = min_delta
         self.learning_rate = learning_rate
         self.batch_size = batch_size
         self.target_far = target_far
@@ -452,35 +595,37 @@ class LSTMDetector:
         self.model: _SmallCausalLSTMNet | None = None
         self.prob_threshold: float | None = None
         self.best_val_loss: float | None = None
+        self.epochs_trained: int = 0
+        self.last_train_time_s: float = 0.0
+        self.last_predict_time_s: float = 0.0
 
     def _df_to_stream_sequences(
         self,
         df: pd.DataFrame,
         include_labels: bool = False,
-    ) -> tuple[np.ndarray, np.ndarray | None, list[np.ndarray]]:
-        """Group rows into per-stream sequences ordered by ``session_idx``."""
-        x_seqs: list[np.ndarray] = []
-        y_seqs: list[np.ndarray] = []
-        row_positions: list[np.ndarray] = []
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray]:
+        """Convert uniform-length streams into 3D sequence tensors and row-mapping indices."""
         cols = list(self.feature_columns)
-
-        for _, group in df.groupby("stream_id", sort=False):
-            ordered = group.sort_values("session_idx")
-            x_arr = ordered[cols].to_numpy(dtype=np.float32)
-            x_seqs.append(x_arr)
-            row_positions.append(df.index.get_indexer(ordered.index))
-            if include_labels:
-                y_seqs.append(ordered["attack_active"].to_numpy(dtype=np.float32))
-
-        lengths = {len(seq) for seq in x_seqs}
-        if len(lengths) != 1:
+        counts = df.groupby("stream_id", sort=False)["session_idx"].count()
+        unique_lengths = counts.unique()
+        if len(unique_lengths) != 1:
             raise ValueError(
-                f"All streams in a batch must have uniform length, got lengths {sorted(lengths)}."
+                f"All streams in a batch must have uniform length, got lengths {sorted(unique_lengths)}."
             )
-
-        x_tensor = np.stack(x_seqs, axis=0)
-        y_tensor = np.stack(y_seqs, axis=0) if include_labels else None
-        return x_tensor, y_tensor, row_positions
+        seq_len = int(unique_lengths[0])
+        n_streams = len(counts)
+        ordered = df.sort_values(["stream_id", "session_idx"])
+        x_tensor = ordered[cols].to_numpy(dtype=np.float32).reshape(n_streams, seq_len, len(cols))
+        y_tensor = (
+            ordered["attack_active"].to_numpy(dtype=np.float32).reshape(n_streams, seq_len)
+            if include_labels
+            else None
+        )
+        normal_stream_mask = (
+            ordered["stream_condition"].to_numpy().reshape(n_streams, seq_len)[:, 0] == CONDITION_NORMAL
+        )
+        pos_indices = df.index.get_indexer(ordered.index)
+        return x_tensor, y_tensor, normal_stream_mask, pos_indices
 
     def _standardize(self, x_arr: np.ndarray) -> np.ndarray:
         if self.feature_mean is None or self.feature_std is None:
@@ -488,15 +633,17 @@ class LSTMDetector:
         return (x_arr - self.feature_mean) / self.feature_std
 
     def fit(self, train_df: pd.DataFrame, val_df: pd.DataFrame) -> LSTMDetector:
-        """Train the small LSTM on train streams and tune/calibrate on validation streams."""
+        """Train small LSTM on train streams with validation early stopping and calibration."""
+        t0 = time.perf_counter()
         torch.manual_seed(self.random_state)
         np.random.seed(self.random_state)
 
-        x_train_raw, y_train, _ = self._df_to_stream_sequences(train_df, include_labels=True)
-        x_val_raw, y_val, _ = self._df_to_stream_sequences(val_df, include_labels=True)
-        assert y_train is not None and y_val is not None
+        x_train_raw, y_train, _, _ = self._df_to_stream_sequences(train_df, include_labels=True)
+        x_val_raw, y_val, val_normal_mask, _ = self._df_to_stream_sequences(val_df, include_labels=True)
+        assert y_train is not None and y_val is not None and val_normal_mask is not None
+        if not np.any(val_normal_mask):
+            raise ValueError("Validation DataFrame must contain normal validation streams.")
 
-        # Fit feature standardization strictly on training data
         flat_train = x_train_raw.reshape(-1, x_train_raw.shape[-1])
         self.feature_mean = np.mean(flat_train, axis=0, dtype=np.float64).astype(np.float32)
         raw_std = np.std(flat_train, axis=0, dtype=np.float64).astype(np.float32)
@@ -510,15 +657,15 @@ class LSTMDetector:
             batch_size=self.batch_size,
             shuffle=True,
         )
-
         x_val_t = torch.from_numpy(x_val)
         y_val_t = torch.from_numpy(y_val)
 
-        # Balance positive vs negative steps cleanly from training labels
         pos_count = float(np.sum(y_train == 1.0))
         neg_count = float(np.sum(y_train == 0.0))
         pos_weight_val = (neg_count / pos_count) if pos_count > 0 else 1.0
-        criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_weight_val], dtype=torch.float32))
+        criterion = nn.BCEWithLogitsLoss(
+            pos_weight=torch.tensor([pos_weight_val], dtype=torch.float32)
+        )
 
         model = _SmallCausalLSTMNet(
             input_size=len(self.feature_columns),
@@ -529,8 +676,12 @@ class LSTMDetector:
 
         best_val_loss = float("inf")
         best_state: dict[str, torch.Tensor] | None = None
+        best_val_logits: torch.Tensor | None = None
+        epochs_no_improve = 0
+        epochs_ran = 0
 
-        for _ in range(self.epochs):
+        for epoch in range(self.epochs):
+            epochs_ran = epoch + 1
             model.train()
             for xb, yb in train_loader:
                 optimizer.zero_grad()
@@ -543,29 +694,51 @@ class LSTMDetector:
             with torch.no_grad():
                 val_logits = model(x_val_t)
                 val_loss = float(criterion(val_logits, y_val_t).item())
-            if val_loss < best_val_loss:
+
+            if val_loss < best_val_loss - self.min_delta:
                 best_val_loss = val_loss
                 best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                best_val_logits = val_logits.detach().clone()
+                epochs_no_improve = 0
+            else:
+                epochs_no_improve += 1
+                if self.patience > 0 and epochs_no_improve >= self.patience and epoch >= 9:
+                    break
 
         if best_state is not None:
             model.load_state_dict(best_state)
         self.model = model
         self.best_val_loss = best_val_loss
+        self.epochs_trained = epochs_ran
 
-        normal_val = _get_normal_validation_df(val_df)
-        normal_probs = self.predict_scores(normal_val)
+        # Calibrate threshold using pre-computed logits from the best checkpoint on normal val streams
+        assert best_val_logits is not None
+        normal_probs = torch.sigmoid(best_val_logits[val_normal_mask]).numpy().ravel().astype(float)
         self.prob_threshold = _calibrate_quantile_threshold(normal_probs, self.target_far)
+        self.last_train_time_s = time.perf_counter() - t0
         return self
 
     def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
         """Return causal per-session predicted attack probabilities aligned with ``df``."""
         if self.model is None:
             raise RuntimeError("LSTMDetector must be fitted before prediction.")
-
+        t0 = time.perf_counter()
         self.model.eval()
+
+        counts = df.groupby("stream_id", sort=False)["session_idx"].count()
+        if len(counts.unique()) == 1 and df.index.is_unique:
+            x_raw, _, _, pos_indices = self._df_to_stream_sequences(df, include_labels=False)
+            x_std = self._standardize(x_raw)
+            with torch.no_grad():
+                logits = self.model(torch.from_numpy(x_std))
+                probs = torch.sigmoid(logits).numpy().astype(float).ravel()
+            scores = np.empty(len(df), dtype=float)
+            scores[pos_indices] = probs
+            self.last_predict_time_s = time.perf_counter() - t0
+            return scores
+
         scores = np.empty(len(df), dtype=float)
         cols = list(self.feature_columns)
-
         with torch.no_grad():
             for _, group in df.groupby("stream_id", sort=False):
                 ordered = group.sort_values("session_idx")
@@ -575,11 +748,102 @@ class LSTMDetector:
                 probs = torch.sigmoid(logits).numpy().astype(float)
                 pos_indices = df.index.get_indexer(ordered.index)
                 scores[pos_indices] = probs
+        self.last_predict_time_s = time.perf_counter() - t0
         return scores
+
+    def alarms_from_scores(self, scores: np.ndarray) -> np.ndarray:
+        """Convert predicted probabilities to binary alarms."""
+        if self.prob_threshold is None:
+            raise RuntimeError("LSTMDetector must be fitted before thresholding.")
+        return (scores > self.prob_threshold).astype(np.int8)
 
     def predict(self, df: pd.DataFrame) -> np.ndarray:
         """Return binary alarms (1 if P(attack) > calibrated threshold, else 0)."""
-        if self.prob_threshold is None:
-            raise RuntimeError("LSTMDetector must be fitted before calling predict.")
-        probs = self.predict_scores(df)
-        return (probs > self.prob_threshold).astype(np.int8)
+        return self.alarms_from_scores(self.predict_scores(df))
+
+
+def compute_model_cache_hash(
+    protocol: str,
+    dataset_hash: str,
+    cfg: dict[str, Any],
+) -> str:
+    """Compute SHA-256 fingerprint covering dataset, split, feature, and detector configs."""
+    det_cfg = cfg["detectors"]
+    payload = {
+        "protocol": protocol.lower(),
+        "dataset_hash": dataset_hash,
+        "seed": int(cfg["project"]["seed"]),
+        "target_far": float(det_cfg["target_far"]),
+        "split": det_cfg["split"],
+        "cusum": det_cfg["cusum"],
+        "random_forest": det_cfg["random_forest"],
+        "lstm": det_cfg["lstm"],
+        "primary_features": list(PRIMARY_ML_FEATURES),
+    }
+    return compute_config_hash(payload)
+
+
+def save_cached_detectors(
+    cache_dir: str | Path,
+    protocol: str,
+    model_hash: str,
+    detectors: dict[str, Any],
+    val_calibrated_far: dict[str, float],
+    split: StreamSplit,
+) -> Path:
+    """Persist fitted detectors (never test predictions) with config-aware metadata."""
+    cdir = Path(cache_dir)
+    cdir.mkdir(parents=True, exist_ok=True)
+    proto = protocol.lower()
+    pkl_path = cdir / f"{proto}_detectors.pkl"
+    meta_path = cdir / f"{proto}_detectors.meta.json"
+
+    bundle = {
+        "model_hash": model_hash,
+        "detectors": detectors,
+        "val_calibrated_far": val_calibrated_far,
+        "train_streams": split.train_streams,
+        "val_streams": split.val_streams,
+        "test_streams": split.test_streams,
+    }
+    with pkl_path.open("wb") as f:
+        pickle.dump(bundle, f)
+
+    write_json(
+        meta_path,
+        {
+            "protocol": proto,
+            "model_hash": model_hash,
+            "val_calibrated_far": val_calibrated_far,
+            "num_train_streams": len(split.train_streams),
+            "num_val_streams": len(split.val_streams),
+            "num_test_streams": len(split.test_streams),
+        },
+    )
+    return pkl_path
+
+
+def load_cached_detectors(
+    cache_dir: str | Path,
+    protocol: str,
+    expected_hash: str,
+) -> dict[str, Any] | None:
+    """Load cached fitted detectors if config hash matches; return None otherwise."""
+    cdir = Path(cache_dir)
+    proto = protocol.lower()
+    pkl_path = cdir / f"{proto}_detectors.pkl"
+    meta_path = cdir / f"{proto}_detectors.meta.json"
+
+    if not pkl_path.exists():
+        return None
+    meta = read_json_if_exists(meta_path)
+    if meta is None or meta.get("model_hash") != expected_hash:
+        return None
+    try:
+        with pkl_path.open("rb") as f:
+            bundle = pickle.load(f)
+        if bundle.get("model_hash") != expected_hash:
+            return None
+        return bundle
+    except Exception:
+        return None

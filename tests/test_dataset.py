@@ -3,6 +3,8 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
+import yaml
 
 from src.attacks import (
     BB84_CONDITIONS,
@@ -22,6 +24,7 @@ from src.dataset import (
     generate_bb84_dataset,
     generate_e91_dataset,
 )
+from src.utils import load_config, resolve_dataset_mode_streams
 
 
 def test_applicability_manifest_explicitly_excludes_e91_basis_biased() -> None:
@@ -124,3 +127,43 @@ def test_detector_feature_extraction_excludes_labels_and_diagnostics() -> None:
     forbidden = set(LABEL_AND_ID_COLUMNS) | set(DIAGNOSTIC_COLUMNS)
     assert forbidden.isdisjoint(x_bb84.columns)
     assert forbidden.isdisjoint(x_e91.columns)
+
+
+def test_dataset_modes_and_config_aware_caching(tmp_path: Path) -> None:
+    """Verify development/reduced/full mode resolution and cache invalidation on config change."""
+    cfg = load_config("config.yaml")
+    assert resolve_dataset_mode_streams(cfg, mode="development") == ("development", 10)
+    assert resolve_dataset_mode_streams(cfg, mode="reduced") == ("reduced", 40)
+    assert resolve_dataset_mode_streams(cfg, mode="full") == ("full", 100)
+    with pytest.raises(ValueError):
+        resolve_dataset_mode_streams(cfg, mode="invalid_mode")
+
+    # Configure compact mode inside tmp_path to test cache hit & invalidation
+    cfg["dataset"]["mode"] = "development"
+    cfg["dataset"]["modes"]["development"] = 2
+    cfg["dataset"]["sessions_per_stream"] = 25
+    cfg["dataset"]["attack_onset_session"] = 10
+    cfg["protocols"]["bb84"]["num_pulses"] = 64
+    cfg["protocols"]["e91"]["num_pairs"] = 64
+    cfg["dataset"]["bb84_csv"] = str(tmp_path / "bb84.csv")
+    cfg["dataset"]["e91_csv"] = str(tmp_path / "e91.csv")
+    cfg["dataset"]["applicability_csv"] = str(tmp_path / "app.csv")
+
+    cfg_path = tmp_path / "cfg.yaml"
+    with cfg_path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f)
+
+    b1, _, _, paths = generate_and_save_datasets(cfg_path, parallel=False)
+    mtime_first = paths.bb84_csv.stat().st_mtime_ns
+
+    # Second run with unchanged config should hit cache (file not rewritten)
+    b2, _, _, _ = generate_and_save_datasets(cfg_path, parallel=False)
+    assert paths.bb84_csv.stat().st_mtime_ns == mtime_first
+    pd.testing.assert_frame_equal(b1, b2)
+
+    # Changing random seed must invalidate cache and regenerate
+    cfg["project"]["seed"] = 99
+    with cfg_path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f)
+    b3, _, _, _ = generate_and_save_datasets(cfg_path, parallel=False)
+    assert not b3["qber"].equals(b1["qber"])

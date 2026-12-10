@@ -326,22 +326,43 @@ def run_e91_session(
     alice_settings = generate_random_settings(num_pairs, rng, num_settings=3)
     bob_settings = generate_random_settings(num_pairs, rng, num_settings=3)
 
-    circuits = [
-        build_e91_circuit(
-            alice_angle=alice_angles_rad[int(a_idx)],
-            bob_angle=bob_angles_rad[int(b_idx)],
+    effective_noise = noise_model if noise_model is not None else build_e91_noise_model(depolarizing_prob)
+    if simulator is None:
+        sim_kwargs: dict[str, Any] = {}
+        if effective_noise is not None:
+            sim_kwargs["noise_model"] = effective_noise
+        if seed is not None:
+            sim_kwargs["seed_simulator"] = seed
+        simulator = AerSimulator(**sim_kwargs)
+
+    # Reuse the <= 9 unique E91 circuit templates (already native to AerSimulator)
+    unique_keys: list[tuple[int, int]] = []
+    key_to_positions: dict[tuple[int, int], list[int]] = {}
+    for idx, (a_idx, b_idx) in enumerate(zip(alice_settings, bob_settings)):
+        key = (int(a_idx), int(b_idx))
+        if key not in key_to_positions:
+            unique_keys.append(key)
+            key_to_positions[key] = []
+        key_to_positions[key].append(idx)
+
+    alice_bits = np.empty(num_pairs, dtype=np.int8)
+    bob_bits = np.empty(num_pairs, dtype=np.int8)
+    for idx_t, key in enumerate(unique_keys):
+        a_idx, b_idx = key
+        qc_t = build_e91_circuit(
+            alice_angle=alice_angles_rad[a_idx],
+            bob_angle=bob_angles_rad[b_idx],
             include_channel_id=True,
         )
-        for a_idx, b_idx in zip(alice_settings, bob_settings)
-    ]
-
-    effective_noise = noise_model if noise_model is not None else build_e91_noise_model(depolarizing_prob)
-    alice_bits, bob_bits = run_e91_circuits(
-        circuits,
-        noise_model=effective_noise,
-        seed_simulator=seed,
-        simulator=simulator,
-    )
+        positions = key_to_positions[key]
+        run_options: dict[str, Any] = {"shots": len(positions), "memory": True}
+        if seed is not None:
+            run_options["seed_simulator"] = seed + idx_t
+        memory = simulator.run(qc_t, **run_options).result().get_memory()
+        # Qiskit bitstring order is "c1c0" where c[0]=Alice, c[1]=Bob (2-char ASCII)
+        raw_bytes = np.asarray(memory, dtype="S2").view(np.uint8).reshape(-1, 2)
+        bob_bits[positions] = (raw_bytes[:, 0] - 48).astype(np.int8)
+        alice_bits[positions] = (raw_bytes[:, 1] - 48).astype(np.int8)
 
     correlators, pair_counts = compute_correlators(
         alice_settings, bob_settings, alice_bits, bob_bits

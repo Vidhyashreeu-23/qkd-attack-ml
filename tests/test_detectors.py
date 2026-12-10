@@ -1,5 +1,7 @@
 """Unit tests for Stage 5 detection algorithms (Fixed Threshold, CUSUM, RF, LSTM)."""
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,9 +14,13 @@ from src.detectors import (
     PRIMARY_ML_FEATURES,
     RandomForestDetector,
     build_causal_rf_features,
+    compute_model_cache_hash,
+    load_cached_detectors,
+    save_cached_detectors,
     split_streams,
     validate_detector_feature_columns,
 )
+from src.utils import load_config
 
 
 def _make_synthetic_streams(
@@ -230,3 +236,38 @@ def test_all_four_detectors_on_saved_bb84_and_e91_datasets() -> None:
             det_rate = float(np.mean(atk_preds))
             assert 0.0 <= far <= 0.04, f"{proto} {det.name} FAR too high: {far}"
             assert det_rate > 0.50, f"{proto} {det.name} detection rate too low: {det_rate}"
+
+
+def test_vectorized_rf_and_cusum_match_irregular_fallback() -> None:
+    """Vectorized 2D paths must match variable-length stream fallback numerically."""
+    df = _make_synthetic_streams(num_normal_streams=4, num_attack_streams=4, seed=31)
+    # Remove one row from one stream to force irregular-length fallback
+    df_irreg = df.iloc[:-1].copy()
+
+    feat_vec = build_causal_rf_features(df, PRIMARY_ML_FEATURES, window=5)
+    feat_irreg = build_causal_rf_features(df_irreg, PRIMARY_ML_FEATURES, window=5)
+    pd.testing.assert_frame_equal(feat_vec.iloc[:-1], feat_irreg)
+
+    cusum = CUSUMDetector(target_far=0.01).fit(df)
+    scores_vec = cusum.predict_scores(df)
+    scores_irreg = cusum.predict_scores(df_irreg)
+    assert np.allclose(scores_vec[:-1], scores_irreg, atol=1e-12)
+
+
+def test_detector_cache_hit_and_invalidation(tmp_path: Path) -> None:
+    """Detector cache must hit on matching config and miss when detector params change."""
+    df = _make_synthetic_streams(num_normal_streams=10, num_attack_streams=10, seed=19)
+    split = split_streams(df, seed=19)
+    cfg = load_config("config.yaml")
+    h1 = compute_model_cache_hash("bb84", "dummy_ds_hash", cfg)
+
+    ft = FixedThresholdDetector(target_far=0.01).fit(split.val_df)
+    save_cached_detectors(tmp_path, "bb84", h1, {"fixed_threshold": ft}, {"fixed_threshold": 0.01}, split)
+
+    loaded = load_cached_detectors(tmp_path, "bb84", h1)
+    assert loaded is not None and loaded["model_hash"] == h1
+
+    cfg["detectors"]["target_far"] = 0.05
+    h2 = compute_model_cache_hash("bb84", "dummy_ds_hash", cfg)
+    assert h2 != h1
+    assert load_cached_detectors(tmp_path, "bb84", h2) is None
