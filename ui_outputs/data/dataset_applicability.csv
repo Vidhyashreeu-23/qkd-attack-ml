@@ -1,0 +1,11 @@
+protocol,condition,applicable,num_streams,sessions_per_stream,total_sessions,reason
+bb84,normal,True,100,50,5000,Applicable
+bb84,full_intercept_resend,True,100,50,5000,Applicable
+bb84,partial_intercept_resend,True,100,50,5000,Applicable
+bb84,strong_depolarizing,True,100,50,5000,Applicable
+bb84,basis_biased_intercept_resend,True,100,50,5000,Applicable
+e91,normal,True,100,50,5000,Applicable
+e91,full_intercept_resend,True,100,50,5000,Applicable
+e91,partial_intercept_resend,True,100,50,5000,Applicable
+e91,strong_depolarizing,True,100,50,5000,Applicable
+e91,basis_biased_intercept_resend,False,0,0,0,"Basis-biased intercept-resend (80% Z / 20% X) targets BB84's two single-qubit preparation bases (Z, X) to induce basis-dependent QBER asymmetry. In E91, Alice and Bob share entangled Bell pairs and measure along three planar angles (a=(0, pi/4, pi/2), b=(pi/4, pi/2, 3*pi/4)) rather than preparing Z/X eigenstates, so this attack has no direct protocol-equivalent in E91 and is marked not applicable."

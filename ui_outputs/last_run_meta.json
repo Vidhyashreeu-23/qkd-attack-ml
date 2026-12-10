@@ -1,0 +1,13 @@
+{
+  "elapsed_s": 666.09,
+  "force_regenerate": false,
+  "mode": "full",
+  "num_signals": 1024,
+  "ok": true,
+  "output_dir": "C:\\Users\\vidhy\\OneDrive\\Desktop\\quantumproject\\ui_outputs",
+  "parallel": true,
+  "seed": 42,
+  "stage": "all",
+  "target_far": 0.01,
+  "timestamp_utc": "2026-12-10T15:01:24.948612+00:00"
+}

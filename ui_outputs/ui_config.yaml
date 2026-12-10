@@ -1,0 +1,87 @@
+project:
+  name: BB84 and E91 Under Attack
+  seed: 42
+simulation:
+  backend: aer_simulator
+  shots_per_pulse: 1
+  num_qubits_per_session: 1024
+  num_sessions_per_condition: 50
+dataset:
+  mode: full
+  modes:
+    development: 10
+    reduced: 40
+    full: 100
+  num_streams: 100
+  sessions_per_stream: 50
+  attack_onset_session: 20
+  bb84_csv: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\data\bb84_dataset.csv
+  e91_csv: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\data\e91_dataset.csv
+  applicability_csv: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\data\dataset_applicability.csv
+execution:
+  parallel: true
+  max_workers: 6
+  aer_threads_per_worker: 2
+  cache_dir: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\results\cache
+protocols:
+  bb84:
+    bases:
+    - Z
+    - X
+    num_pulses: 1024
+    qber_sample_fraction: 0.5
+    qber_abort_threshold: 0.11
+  e91:
+    alice_angles_deg:
+    - 0
+    - 45
+    - 90
+    bob_angles_deg:
+    - 45
+    - 90
+    - 135
+    num_pairs: 1024
+    qber_sample_fraction: 0.5
+    chsh_threshold: 2.0
+channel:
+  depolarizing_prob: 0.02
+  baseline_depolarizing_prob: 0.02
+  strong_depolarizing_prob: 0.1
+attacks:
+  conditions:
+  - normal
+  - full_intercept_resend
+  - partial_intercept_resend
+  - strong_depolarizing
+  - basis_biased_intercept_resend
+  partial_intercept_prob: 0.2
+  basis_biased_z_prob: 0.8
+  basis_biased_x_prob: 0.2
+detectors:
+  target_far: 0.01
+  split:
+    train_ratio: 0.6
+    val_ratio: 0.2
+    test_ratio: 0.2
+  fixed_threshold:
+    qber_limit: 0.11
+    chsh_limit: 2.0
+  cusum:
+    sigma_multiplier: 1.0
+  random_forest:
+    window_size: 5
+    n_estimators: 120
+  lstm:
+    hidden_size: 24
+    num_layers: 1
+    epochs: 40
+    patience: 8
+    min_delta: 0.0001
+    learning_rate: 0.003
+    batch_size: 32
+  ml:
+    random_state: 42
+paths:
+  data_dir: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\data
+  figures_dir: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\results\figures
+  tables_dir: C:\Users\vidhy\OneDrive\Desktop\quantumproject\ui_outputs\results\tables
