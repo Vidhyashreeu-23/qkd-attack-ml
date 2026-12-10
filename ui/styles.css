@@ -1,0 +1,280 @@
+/* Scientific Dark Navy & Cyan/Violet Observatory Theme */
+
+:root {
+    --bg-canvas: #0a0f1c;
+    --bg-surface: #111827;
+    --bg-card: #151e31;
+    --bg-card-elevated: #192338;
+    --border-subtle: rgba(148, 163, 184, 0.16);
+    --border-accent: rgba(56, 189, 248, 0.35);
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --accent-cyan: #38bdf8;
+    --accent-violet: #818cf8;
+    --accent-teal: #2dd4bf;
+    --accent-amber: #fbbf24;
+    --accent-rose: #fb7185;
+    --accent-emerald: #34d399;
+}
+
+/* Global canvas & layout spacing */
+.stApp {
+    background: radial-gradient(circle at 15% 0%, rgba(56, 189, 248, 0.08), transparent 42%),
+                radial-gradient(circle at 88% 8%, rgba(129, 140, 248, 0.09), transparent 38%),
+                var(--bg-canvas);
+    color: var(--text-primary);
+}
+
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 3rem;
+    max-width: 1380px;
+}
+
+/* Sidebar styling */
+[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #0d1424 0%, #090e1a 100%);
+    border-right: 1px solid var(--border-subtle);
+}
+
+[data-testid="stSidebar"] .stRadio > div {
+    gap: 0.3rem;
+}
+
+/* Hero / Header banner */
+.hero-banner {
+    background: linear-gradient(135deg, rgba(21, 30, 49, 0.96) 0%, rgba(17, 24, 39, 0.94) 65%, rgba(30, 27, 75, 0.65) 100%);
+    border: 1px solid var(--border-accent);
+    border-radius: 14px;
+    padding: 1.4rem 1.7rem;
+    margin-bottom: 1.25rem;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+}
+
+.hero-eyebrow {
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent-cyan);
+    margin-bottom: 0.35rem;
+}
+
+.hero-title {
+    font-size: 1.65rem;
+    font-weight: 750;
+    line-height: 1.25;
+    color: var(--text-primary);
+    margin: 0 0 0.45rem 0;
+}
+
+.hero-subtitle {
+    font-size: 0.94rem;
+    line-height: 1.55;
+    color: var(--text-secondary);
+    margin: 0;
+    max-width: 960px;
+}
+
+/* Section Headers */
+.section-header {
+    border-left: 3px solid var(--accent-cyan);
+    padding-left: 0.85rem;
+    margin: 0.35rem 0 1.1rem 0;
+}
+
+.section-header h2 {
+    font-size: 1.32rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0;
+}
+
+.section-header p {
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+    margin: 0.25rem 0 0 0;
+}
+
+/* Scientific KPI Cards */
+.kpi-card {
+    background: linear-gradient(180deg, var(--bg-card-elevated) 0%, var(--bg-card) 100%);
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    padding: 1rem 1.15rem;
+    height: 100%;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+    transition: border-color 0.2s ease;
+}
+
+.kpi-card:hover {
+    border-color: var(--border-accent);
+}
+
+.kpi-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+    margin-bottom: 0.4rem;
+}
+
+.kpi-value {
+    font-size: 1.55rem;
+    font-weight: 750;
+    color: var(--text-primary);
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+
+.kpi-delta {
+    font-size: 0.8rem;
+    color: var(--accent-cyan);
+    margin-top: 0.35rem;
+}
+
+.kpi-muted {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-top: 0.25rem;
+}
+
+/* Info / Protocol Cards */
+.info-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    padding: 1.15rem 1.25rem;
+    margin-bottom: 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.info-card-title {
+    font-size: 1.02rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 0.45rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.info-card-body {
+    font-size: 0.89rem;
+    line-height: 1.55;
+    color: var(--text-secondary);
+}
+
+/* Status Pills */
+.status-pill {
+    display: inline-block;
+    padding: 0.18rem 0.62rem;
+    border-radius: 999px;
+    font-size: 0.73rem;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+}
+
+.pill-ok {
+    background: rgba(52, 211, 153, 0.14);
+    color: #34d399;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.pill-warn {
+    background: rgba(251, 191, 36, 0.14);
+    color: #fbbf24;
+    border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+.pill-err {
+    background: rgba(251, 113, 133, 0.14);
+    color: #fb7185;
+    border: 1px solid rgba(251, 113, 133, 0.35);
+}
+
+.pill-info {
+    background: rgba(56, 189, 248, 0.14);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.pill-violet {
+    background: rgba(129, 140, 248, 0.15);
+    color: #a5b4fc;
+    border: 1px solid rgba(129, 140, 248, 0.35);
+}
+
+/* Scientific Callouts */
+.callout-box {
+    background: rgba(56, 189, 248, 0.07);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-left: 4px solid var(--accent-cyan);
+    border-radius: 10px;
+    padding: 0.9rem 1.1rem;
+    margin: 0.65rem 0 1rem 0;
+    font-size: 0.88rem;
+    line-height: 1.5;
+    color: var(--text-primary);
+}
+
+.callout-violet {
+    background: rgba(129, 140, 248, 0.08);
+    border: 1px solid rgba(129, 140, 248, 0.3);
+    border-left: 4px solid var(--accent-violet);
+}
+
+/* Confusion matrix grid */
+.cm-cell {
+    background: var(--bg-card-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 0.85rem;
+    text-align: center;
+}
+
+.cm-num {
+    font-size: 1.45rem;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+}
+
+.cm-sub {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    margin-top: 0.2rem;
+}
+
+/* Tabs & Dataframes refinement */
+.stTabs [data-baseweb="tab-list"] {
+    gap: 0.45rem;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.stTabs [data-baseweb="tab"] {
+    background: rgba(21, 30, 49, 0.65);
+    border: 1px solid var(--border-subtle);
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    padding: 0.48rem 0.95rem;
+    color: var(--text-secondary);
+}
+
+.stTabs [aria-selected="true"] {
+    background: var(--bg-card-elevated) !important;
+    color: var(--accent-cyan) !important;
+    border-color: var(--border-accent) !important;
+}
+
+/* Subtle divider */
+hr.sci-divider {
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    margin: 1.25rem 0;
+}
+
+/* Hide default Streamlit deploy/menu clutter while keeping sidebar toggle */
+#MainMenu { visibility: hidden; }
+footer { visibility: hidden; }

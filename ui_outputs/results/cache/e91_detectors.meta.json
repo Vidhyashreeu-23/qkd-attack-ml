@@ -1,0 +1,13 @@
+{
+  "model_hash": "536d90f62b03426e95bf45a11e231102d3725507b08aebfbd6dcb068b33c228f",
+  "num_test_streams": 80,
+  "num_train_streams": 240,
+  "num_val_streams": 80,
+  "protocol": "e91",
+  "val_calibrated_far": {
+    "cusum": 0.01,
+    "fixed_threshold": 0.008,
+    "lstm": 0.01,
+    "random_forest": 0.01
+  }
+}
