@@ -201,3 +201,17 @@ def test_attack_labels_and_diagnostics_separated_from_features() -> None:
     forbidden = {"condition", "is_attack", "num_intercepted", "intercept_mask", "eve_bases", "eve_bits"}
     assert forbidden.isdisjoint(bb84_res.stats.to_feature_dict().keys())
     assert forbidden.isdisjoint(e91_res.stats.to_feature_dict().keys())
+
+
+
+@pytest.mark.parametrize("invalid_basis", ["Y", "A", ""])
+def test_invalid_eve_basis_rejected(invalid_basis):
+    """Verify that invalid Eve measurement bases are rejected."""
+    with pytest.raises(ValueError, match="eve_basis"):
+        build_bb84_attack_circuit(
+            alice_bit=0,
+            alice_basis="Z",
+            bob_basis="Z",
+            intercept=True,
+            eve_basis=invalid_basis,
+        )
